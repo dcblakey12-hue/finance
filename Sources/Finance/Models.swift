@@ -151,6 +151,13 @@ struct PlaidProblem: Equatable {
     /// The app's own code for an account the bank has stopped sending (often a replaced card).
     static let accountNotReported = "ACCOUNT_NOT_REPORTED"
 
+    /// An account that simply hasn't been updated for days, with no error to explain it.
+    static var stale: PlaidProblem {
+        var p = PlaidProblem(error: "(\(accountNotReported))")
+        p.message = "This account hasn't updated in a while. If its card was replaced, choose Reconnect… and tick the new card: it carries on in this account."
+        return p
+    }
+
     init(error: String?) {
         let code = Self.code(in: error)
         self.code = code

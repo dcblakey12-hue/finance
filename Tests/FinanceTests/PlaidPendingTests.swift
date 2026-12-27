@@ -194,3 +194,9 @@ final class PlaidCardReplacementTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<TransactionRecord>()).first?.accountId, "plaid-old")
     }
 }
+
+final class PlaidStaleFixTests: XCTestCase {
+    func testStaleAccountOffersReconnect() {
+        XCTAssertEqual(PlaidProblem.stale.fix, .reconnect)
+    }
+}

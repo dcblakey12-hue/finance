@@ -37,6 +37,13 @@ struct AccountsView: View {
                                         Text(problem.message).font(.caption).foregroundStyle(.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                         PlaidFixButton(itemId: syncer.item(feeding: a)?.itemId, problem: problem)
+                                    } else if sync.level == .stale {
+                                        // Not updated for days without an error: often a replaced card the bank
+                                        // now reports as a new account. Reconnecting lets you tick it.
+                                        let stuck = PlaidProblem.stale
+                                        Text(stuck.message).font(.caption).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        PlaidFixButton(itemId: syncer.item(feeding: a)?.itemId, problem: stuck)
                                     }
                                 }
                                 if !a.countsInCashFlow {
