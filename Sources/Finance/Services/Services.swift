@@ -865,6 +865,8 @@ enum CardDebt {
         var limit: Double?
         var aprPercent: Double?
         var dueDay: Int?
+        /// A charge card: paid in full every month, never carried.
+        var payInFull: Bool = false
         /// Purchases (and fees and interest) this month, positive.
         var chargedThisMonth: Double
         /// Payments and refunds this month, positive.
@@ -887,6 +889,7 @@ enum CardDebt {
         /// The app's balance for today (negative = owed).
         var balanceToday: Double
         var limit: Double?, aprPercent: Double?, dueDay: Int?
+        var payInFull: Bool = false
     }
 
     static let paymentWindowDays = 35
@@ -909,7 +912,7 @@ enum CardDebt {
                 if next == nil || d < next!.date { next = (d, abs(s.amount)) }
             }
             return Card(accountId: i.accountId, name: i.name, owed: -i.balanceToday, limit: i.limit, aprPercent: i.aprPercent,
-                        dueDay: i.dueDay,
+                        dueDay: i.dueDay, payInFull: i.payInFull,
                         chargedThisMonth: -mine.filter { $0.amount < 0 }.reduce(0) { $0 + $1.amount },
                         paidThisMonth: mine.filter { $0.amount > 0 }.reduce(0) { $0 + $1.amount },
                         nextPayment: next)
@@ -945,6 +948,8 @@ enum CardDebt {
         var totalInterest: Double
         /// False when the monthly amount doesn't cover the interest and minimums: the debt never goes away.
         var paysOff: Bool
+        /// Pay-in-full cards cost more than the monthly amount: nothing is left for the others.
+        var payInFullShortfall: Double = 0
         /// Cards with no interest rate entered (counted at 0%).
         var missingRates: [String]
     }
@@ -958,14 +963,17 @@ enum CardDebt {
     /// Cards with the same rate (or none entered) go smallest balance first.
     static func plan(_ cards: [Card], monthly: Double, maxMonths: Int = 600) -> Plan {
         var owing = cards.filter { $0.owed > 0.005 }.map { (card: $0, left: $0.owed, interest: 0.0, doneAt: 0, first: 0.0, firstMin: 0.0) }
-        let missing = owing.filter { $0.card.aprPercent == nil }.map { $0.card.name }
-        owing.sort { ($0.card.aprPercent ?? 0, $1.left) > ($1.card.aprPercent ?? 0, $0.left) }
+        let missing = owing.filter { $0.card.aprPercent == nil && !$0.card.payInFull }.map { $0.card.name }
+        // Pay-in-full cards first (they can't be carried), then highest rate, then smallest balance.
+        owing.sort { ($0.card.payInFull ? 1 : 0, $0.card.aprPercent ?? 0, $1.left) > ($1.card.payInFull ? 1 : 0, $1.card.aprPercent ?? 0, $0.left) }
+        let fullFirst = owing.filter { $0.card.payInFull }.reduce(0) { $0 + $1.left }
         var month = 0, total = 0.0
         while owing.contains(where: { $0.left > 0.005 }) && month < maxMonths {
             month += 1
             var budget = monthly
             var due = [Double](repeating: 0, count: owing.count)
             for i in owing.indices where owing[i].left > 0.005 {
+                if owing[i].card.payInFull { due[i] = owing[i].left; continue }
                 let interest = owing[i].left * (owing[i].card.aprPercent ?? 0) / 100 / 12
                 owing[i].left += interest; owing[i].interest += interest; total += interest
                 due[i] = minimum(balance: owing[i].left - interest, interest: interest)
@@ -988,7 +996,8 @@ enum CardDebt {
         return Plan(cards: owing.map { PlanCard(accountId: $0.card.accountId, name: $0.card.name, aprPercent: $0.card.aprPercent ?? 0,
                                                 paidOffInMonths: $0.doneAt, interest: $0.interest,
                                                 payThisMonth: $0.first, minimumThisMonth: $0.firstMin) },
-                    months: paysOff ? month : maxMonths, totalInterest: total, paysOff: paysOff, missingRates: missing)
+                    months: paysOff ? month : maxMonths, totalInterest: total, paysOff: paysOff,
+                    payInFullShortfall: max(fullFirst - monthly, 0), missingRates: missing)
     }
 
     /// Roughly what the cards cost in interest each month at today's balances.

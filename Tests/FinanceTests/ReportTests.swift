@@ -164,6 +164,17 @@ final class CardDebtTests: XCTestCase {
         XCTAssertGreaterThan(plan.cards[0].payThisMonth, plan.cards[0].minimumThisMonth)
     }
 
+    func testChargeCardIsPaidInFullFirst() {
+        var amex = card("amex", owed: 300, apr: nil); amex.payInFull = true
+        let plan = CardDebt.plan([card("visa", owed: 1000, apr: 25), amex], monthly: 500)
+        XCTAssertEqual(plan.cards.first?.accountId, "amex")
+        XCTAssertEqual(plan.cards[0].payThisMonth, 300, accuracy: 0.001)
+        XCTAssertEqual(plan.cards[1].payThisMonth, 200, accuracy: 0.001, "only what's left goes to the other card")
+        XCTAssertTrue(plan.missingRates.isEmpty, "a charge card needs no rate")
+        XCTAssertEqual(plan.payInFullShortfall, 0)
+        XCTAssertEqual(CardDebt.plan([amex], monthly: 100).payInFullShortfall, 200)
+    }
+
     func testPlanThatCantKeepUpWithInterest() {
         let plan = CardDebt.plan([card("v", owed: 10000, apr: 30)], monthly: 100)
         XCTAssertFalse(plan.paysOff)

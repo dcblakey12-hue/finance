@@ -432,7 +432,8 @@ struct CreditCardsPanel: View {
         let names = Dictionary(accounts.map { ($0.accountId, $0.name) }, uniquingKeysWith: { a, _ in a })
         let cards = CardDebt.cards(
             cardAccounts.map { CardDebt.Input(accountId: $0.accountId, name: $0.name, balanceToday: book.today($0),
-                                              limit: $0.creditLimit, aprPercent: $0.aprPercent, dueDay: $0.paymentDueDay) },
+                                              limit: $0.creditLimit, aprPercent: $0.aprPercent, dueDay: $0.paymentDueDay,
+                                              payInFull: $0.paysInFull) },
             transactions: cardTx.map { (accountId: $0.accountId, date: $0.date, amount: $0.amount, isPending: $0.isPending) },
             schedules: bills.filter(\.isActive).map { $0.item(accountNames: names) })
         let owed = cards.reduce(0) { $0 + $1.owed }
@@ -553,6 +554,10 @@ struct CreditCardsPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 let plan = CardDebt.plan(cards, monthly: monthly)
+                if plan.payInFullShortfall > 0 {
+                    Label("Your pay-in-full cards need \(money(monthly + plan.payInFullShortfall)) this month on their own, \(money(plan.payInFullShortfall)) more than you entered.",
+                          systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red)
+                }
                 if !plan.paysOff {
                     Label("At \(money(monthly)) a month the interest and minimums outrun your payments, so the balance doesn't come down. Try a larger amount.",
                           systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red)
@@ -574,11 +579,15 @@ struct CreditCardsPanel: View {
                                 Text("\(i + 1).").foregroundStyle(.secondary)
                                 HStack(spacing: 4) {
                                     Text(c.name).lineLimit(1)
-                                    Text("\(c.aprPercent.formatted(.number.precision(.fractionLength(0...2))))%").font(.caption).foregroundStyle(.secondary)
+                                    Text(cards.first { $0.accountId == c.accountId }?.payInFull == true ? "pay in full"
+                                         : "\(c.aprPercent.formatted(.number.precision(.fractionLength(0...2))))%")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
                                 VStack(alignment: .trailing, spacing: 0) {
                                     Text(money(c.payThisMonth)).monospacedDigit().bold(c.payThisMonth > c.minimumThisMonth + 0.005)
-                                    if c.payThisMonth > c.minimumThisMonth + 0.005 {
+                                    if cards.first(where: { $0.accountId == c.accountId })?.payInFull == true {
+                                        Text("full balance").font(.caption2).foregroundStyle(.secondary)
+                                    } else if c.payThisMonth > c.minimumThisMonth + 0.005 {
                                         Text("min \(money(c.minimumThisMonth)) + extra").font(.caption2).foregroundStyle(.secondary)
                                     } else {
                                         Text("minimum").font(.caption2).foregroundStyle(.secondary)
@@ -616,6 +625,9 @@ struct CardDetailsEditor: View {
                 Text("Not set").tag(Int?.none)
                 ForEach(1...31, id: \.self) { Text("\($0)").tag(Int?.some($0)) }
             }
+            Toggle("Pay in full every month (charge card)", isOn: Binding(
+                get: { account.paysInFull }, set: { account.payInFullOverride = $0 }))
+                .help("A charge card such as an Amex Green can't carry a balance: the payoff plan pays it in full first.")
             Text("The rate is on your statement. A synced card's limit comes from the bank and is updated on each sync.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack { Spacer(); Button("Done", action: onDone).keyboardShortcut(.defaultAction) }
