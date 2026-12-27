@@ -687,7 +687,9 @@ enum PlaidSync {
         for pa in item.accounts {
             let target = map[pa.accountId] ?? (PlaidMapping.prefix + pa.accountId)
             map[pa.accountId] = target
-            if let b = pa.appBalance { bankBalances[target] = b }
+            // Several bank accounts can feed one of yours (an old card and its replacement): add them up
+            // rather than letting whichever comes last overwrite the others.
+            if let b = pa.appBalance { bankBalances[target, default: 0] += b }
             // Existing accounts get their balance below, once new transactions have replaced matching hand-entered ones.
             if !accountsNow.contains(where: { $0.accountId == target }) {
                 let label = pa.mask.map { "\(item.institution) \(pa.name) ••\($0)" } ?? "\(item.institution) \(pa.name)"
