@@ -467,7 +467,7 @@ struct CreditCardsPanel: View {
                             caption: charged > paid + 1 ? "Spending more than you're paying off" : "Paying off at least what you spend",
                             tint: charged > paid + 1 ? .orange : .green)
                     KpiCard(title: "Interest a month", value: interest > 0 ? "≈ \(money(interest))" : "—", icon: "percent",
-                            caption: cards.contains { $0.owed > 0 && $0.aprPercent == nil } ? "Add rates for every card to see it all" : "At today's balances")
+                            caption: cards.contains { $0.owed > 0 && $0.aprPercent == nil && !$0.payInFull } ? "Add rates for every card to see it all" : "At today's balances")
                 }
 
                 if !unpaid.isEmpty {
