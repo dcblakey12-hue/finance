@@ -159,6 +159,9 @@ final class CardDebtTests: XCTestCase {
         XCTAssertEqual(plan.months, plan.cards[1].paidOffInMonths)
         XCTAssertGreaterThan(plan.totalInterest, 0)
         XCTAssertLessThan(plan.months, 9)
+        XCTAssertEqual(plan.cards.reduce(0) { $0 + $1.payThisMonth }, 300, accuracy: 0.01, "the whole amount is shared out")
+        XCTAssertEqual(plan.cards[1].payThisMonth, plan.cards[1].minimumThisMonth, accuracy: 0.001, "the lower rate gets only its minimum")
+        XCTAssertGreaterThan(plan.cards[0].payThisMonth, plan.cards[0].minimumThisMonth)
     }
 
     func testPlanThatCantKeepUpWithInterest() {

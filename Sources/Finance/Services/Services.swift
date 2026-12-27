@@ -933,6 +933,10 @@ enum CardDebt {
         /// Months from now until this card is paid off.
         var paidOffInMonths: Int
         var interest: Double
+        /// What to pay this card this month: its minimum, plus whatever is left over if it's first in line.
+        var payThisMonth: Double = 0
+        /// The part of `payThisMonth` that is the minimum.
+        var minimumThisMonth: Double = 0
     }
     struct Plan: Equatable {
         /// Pay these in this order: highest interest first, after every card's minimum.
@@ -951,8 +955,9 @@ enum CardDebt {
     }
 
     /// Pay `monthly` a month toward the cards, highest interest first (the "avalanche"), with no new spending.
+    /// Cards with the same rate (or none entered) go smallest balance first.
     static func plan(_ cards: [Card], monthly: Double, maxMonths: Int = 600) -> Plan {
-        var owing = cards.filter { $0.owed > 0.005 }.map { (card: $0, left: $0.owed, interest: 0.0, doneAt: 0) }
+        var owing = cards.filter { $0.owed > 0.005 }.map { (card: $0, left: $0.owed, interest: 0.0, doneAt: 0, first: 0.0, firstMin: 0.0) }
         let missing = owing.filter { $0.card.aprPercent == nil }.map { $0.card.name }
         owing.sort { ($0.card.aprPercent ?? 0, $1.left) > ($1.card.aprPercent ?? 0, $0.left) }
         var month = 0, total = 0.0
@@ -969,17 +974,20 @@ enum CardDebt {
             for i in owing.indices where owing[i].left > 0.005 {
                 let pay = min(due[i], owing[i].left, max(budget, 0))
                 owing[i].left -= pay; budget -= pay
+                if month == 1 { owing[i].first += pay; owing[i].firstMin = pay }
             }
             for i in owing.indices where owing[i].left > 0.005 && budget > 0.005 {
                 let pay = min(budget, owing[i].left)
                 owing[i].left -= pay; budget -= pay
+                if month == 1 { owing[i].first += pay }
             }
             for i in owing.indices where owing[i].left <= 0.005 && owing[i].doneAt == 0 { owing[i].doneAt = month }
             if budget < -0.005 { break }
         }
         let paysOff = !owing.contains { $0.left > 0.005 }
         return Plan(cards: owing.map { PlanCard(accountId: $0.card.accountId, name: $0.card.name, aprPercent: $0.card.aprPercent ?? 0,
-                                                paidOffInMonths: $0.doneAt, interest: $0.interest) },
+                                                paidOffInMonths: $0.doneAt, interest: $0.interest,
+                                                payThisMonth: $0.first, minimumThisMonth: $0.firstMin) },
                     months: paysOff ? month : maxMonths, totalInterest: total, paysOff: paysOff, missingRates: missing)
     }
 

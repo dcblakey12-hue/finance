@@ -562,17 +562,38 @@ struct CreditCardsPanel: View {
                     let end = Calendar.current.date(byAdding: .month, value: plan.months, to: Date()) ?? Date()
                     Text("Debt-free by **\(end.formatted(.dateTime.month(.wide).year()))** (\(plan.months) month\(plan.months == 1 ? "" : "s")), paying about \(money(plan.totalInterest)) in interest, if you put nothing new on the cards.")
                         .font(.callout)
-                    ForEach(Array(plan.cards.enumerated()), id: \.element.id) { i, c in
-                        HStack {
-                            Text("\(i + 1).").foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                            Text(c.name).lineLimit(1)
-                            Text("\(c.aprPercent.formatted(.number.precision(.fractionLength(0...2))))%").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Text("paid off in \(c.paidOffInMonths) month\(c.paidOffInMonths == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
-                        }.font(.callout)
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                        GridRow {
+                            Text("")
+                            Text("Card").font(.caption).foregroundStyle(.secondary)
+                            Text("Pay this month").font(.caption).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                            Text("Paid off").font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(plan.cards.enumerated()), id: \.element.id) { i, c in
+                            GridRow {
+                                Text("\(i + 1).").foregroundStyle(.secondary)
+                                HStack(spacing: 4) {
+                                    Text(c.name).lineLimit(1)
+                                    Text("\(c.aprPercent.formatted(.number.precision(.fractionLength(0...2))))%").font(.caption).foregroundStyle(.secondary)
+                                }
+                                VStack(alignment: .trailing, spacing: 0) {
+                                    Text(money(c.payThisMonth)).monospacedDigit().bold(c.payThisMonth > c.minimumThisMonth + 0.005)
+                                    if c.payThisMonth > c.minimumThisMonth + 0.005 {
+                                        Text("min \(money(c.minimumThisMonth)) + extra").font(.caption2).foregroundStyle(.secondary)
+                                    } else {
+                                        Text("minimum").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Text(Calendar.current.date(byAdding: .month, value: c.paidOffInMonths, to: Date())
+                                        .map { $0.formatted(.dateTime.month(.abbreviated).year()) } ?? "")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }.font(.callout)
+                        }
                     }
+                    Text("Each card gets a typical minimum (1% of the balance plus interest, at least $25); everything left goes to the card at the top. Check your statements' real minimums.")
+                        .font(.caption2).foregroundStyle(.secondary)
                     if !plan.missingRates.isEmpty {
-                        Text("No interest rate yet for \(plan.missingRates.joined(separator: ", ")), so it's counted at 0%. Add it with the pencil for a truer plan.")
+                        Text("No interest rate yet for \(plan.missingRates.joined(separator: ", ")). Without rates the extra goes to the smallest balance first; add each card's rate with the pencil so it goes where it saves the most interest.")
                             .font(.caption).foregroundStyle(.orange)
                     }
                 }
