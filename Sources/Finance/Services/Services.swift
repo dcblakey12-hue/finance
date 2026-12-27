@@ -849,3 +849,142 @@ final class CloudSyncMonitor: ObservableObject {
         return "icloud"
     }
 }
+
+// MARK: - Credit card debt
+
+/// Where your credit cards stand: what you owe, how much of your limits you're using, what went on
+/// and came off the cards this month, the next payment you've scheduled, and a payoff plan.
+/// Pure values in and out so it can be tested; the Overview's Credit cards panel shows it.
+enum CardDebt {
+    struct Card: Identifiable, Equatable {
+        var id: String { accountId }
+        var accountId: String
+        var name: String
+        /// What you owe (positive). A card in credit shows a negative number.
+        var owed: Double
+        var limit: Double?
+        var aprPercent: Double?
+        var dueDay: Int?
+        /// Purchases (and fees and interest) this month, positive.
+        var chargedThisMonth: Double
+        /// Payments and refunds this month, positive.
+        var paidThisMonth: Double
+        /// The next scheduled transfer into this card within `paymentWindowDays`.
+        var nextPayment: (date: Date, amount: Double)?
+        var utilization: Double? { limit.flatMap { $0 > 0 ? max(owed, 0) / $0 : nil } }
+        /// Owes money but has no payment scheduled soon.
+        var needsPayment: Bool { owed > 0.005 && nextPayment == nil }
+
+        static func == (a: Card, b: Card) -> Bool {
+            a.accountId == b.accountId && a.owed == b.owed && a.limit == b.limit && a.aprPercent == b.aprPercent
+                && a.chargedThisMonth == b.chargedThisMonth && a.paidThisMonth == b.paidThisMonth
+                && a.nextPayment?.date == b.nextPayment?.date && a.nextPayment?.amount == b.nextPayment?.amount
+        }
+    }
+
+    struct Input {
+        var accountId: String, name: String
+        /// The app's balance for today (negative = owed).
+        var balanceToday: Double
+        var limit: Double?, aprPercent: Double?, dueDay: Int?
+    }
+
+    static let paymentWindowDays = 35
+
+    /// Utilization bands: under 30% is good, 30–50% fair, over 50% high.
+    enum Level { case good, fair, high }
+    static func level(_ utilization: Double) -> Level { utilization < 0.3 ? .good : (utilization <= 0.5 ? .fair : .high) }
+
+    static func cards(_ inputs: [Input], transactions: [(accountId: String, date: Date, amount: Double, isPending: Bool)],
+                      schedules: [ScheduleItem], today: Date = Date(), calendar: Calendar = .current) -> [Card] {
+        let start = calendar.startOfDay(for: today)
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: start)) ?? start
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: start) ?? start
+        let windowEnd = calendar.date(byAdding: .day, value: paymentWindowDays, to: start) ?? start
+        return inputs.map { i in
+            let mine = transactions.filter { $0.accountId == i.accountId && !$0.isPending && $0.date >= monthStart && $0.date < tomorrow }
+            var next: (date: Date, amount: Double)?
+            for s in schedules where s.isTransfer && s.toAccountId == i.accountId {
+                guard let d = s.rule.nextDate(from: start, calendar: calendar), d <= windowEnd else { continue }
+                if next == nil || d < next!.date { next = (d, abs(s.amount)) }
+            }
+            return Card(accountId: i.accountId, name: i.name, owed: -i.balanceToday, limit: i.limit, aprPercent: i.aprPercent,
+                        dueDay: i.dueDay,
+                        chargedThisMonth: -mine.filter { $0.amount < 0 }.reduce(0) { $0 + $1.amount },
+                        paidThisMonth: mine.filter { $0.amount > 0 }.reduce(0) { $0 + $1.amount },
+                        nextPayment: next)
+        }
+    }
+
+    /// Total owed on the cards at each of the last `months` month-ends, and today (positive = owed).
+    static func history(totalBalanceToday: Double, transactions: [(date: Date, amount: Double)], months: Int = 6,
+                        today: Date = Date(), calendar: Calendar = .current) -> [CashPoint] {
+        DashboardMath.netWorthHistory(currentTotal: totalBalanceToday, transactions: transactions, months: months,
+                                      today: today, calendar: calendar)
+            .map { CashPoint(date: $0.date, balance: -$0.balance) }
+    }
+
+    // MARK: Payoff plan
+
+    struct PlanCard: Identifiable, Equatable {
+        var id: String { accountId }
+        var accountId: String, name: String
+        var aprPercent: Double
+        /// Months from now until this card is paid off.
+        var paidOffInMonths: Int
+        var interest: Double
+    }
+    struct Plan: Equatable {
+        /// Pay these in this order: highest interest first, after every card's minimum.
+        var cards: [PlanCard]
+        var months: Int
+        var totalInterest: Double
+        /// False when the monthly amount doesn't cover the interest and minimums: the debt never goes away.
+        var paysOff: Bool
+        /// Cards with no interest rate entered (counted at 0%).
+        var missingRates: [String]
+    }
+
+    /// A typical card minimum: 1% of the balance plus that month's interest, at least $25 (or the balance).
+    static func minimum(balance: Double, interest: Double) -> Double {
+        min(balance + interest, max(25, balance * 0.01 + interest))
+    }
+
+    /// Pay `monthly` a month toward the cards, highest interest first (the "avalanche"), with no new spending.
+    static func plan(_ cards: [Card], monthly: Double, maxMonths: Int = 600) -> Plan {
+        var owing = cards.filter { $0.owed > 0.005 }.map { (card: $0, left: $0.owed, interest: 0.0, doneAt: 0) }
+        let missing = owing.filter { $0.card.aprPercent == nil }.map { $0.card.name }
+        owing.sort { ($0.card.aprPercent ?? 0, $1.left) > ($1.card.aprPercent ?? 0, $0.left) }
+        var month = 0, total = 0.0
+        while owing.contains(where: { $0.left > 0.005 }) && month < maxMonths {
+            month += 1
+            var budget = monthly
+            var due = [Double](repeating: 0, count: owing.count)
+            for i in owing.indices where owing[i].left > 0.005 {
+                let interest = owing[i].left * (owing[i].card.aprPercent ?? 0) / 100 / 12
+                owing[i].left += interest; owing[i].interest += interest; total += interest
+                due[i] = minimum(balance: owing[i].left - interest, interest: interest)
+            }
+            // Minimums first, then everything left to the highest rate.
+            for i in owing.indices where owing[i].left > 0.005 {
+                let pay = min(due[i], owing[i].left, max(budget, 0))
+                owing[i].left -= pay; budget -= pay
+            }
+            for i in owing.indices where owing[i].left > 0.005 && budget > 0.005 {
+                let pay = min(budget, owing[i].left)
+                owing[i].left -= pay; budget -= pay
+            }
+            for i in owing.indices where owing[i].left <= 0.005 && owing[i].doneAt == 0 { owing[i].doneAt = month }
+            if budget < -0.005 { break }
+        }
+        let paysOff = !owing.contains { $0.left > 0.005 }
+        return Plan(cards: owing.map { PlanCard(accountId: $0.card.accountId, name: $0.card.name, aprPercent: $0.card.aprPercent ?? 0,
+                                                paidOffInMonths: $0.doneAt, interest: $0.interest) },
+                    months: paysOff ? month : maxMonths, totalInterest: total, paysOff: paysOff, missingRates: missing)
+    }
+
+    /// Roughly what the cards cost in interest each month at today's balances.
+    static func monthlyInterest(_ cards: [Card]) -> Double {
+        cards.reduce(0) { $0 + max($1.owed, 0) * ($1.aprPercent ?? 0) / 100 / 12 }
+    }
+}

@@ -175,6 +175,8 @@ struct PlaidAccountInfo: Codable, Equatable, Identifiable {
     var type: String         // depository | credit | loan | investment | other
     var subtype: String?
     var current: Double?
+    /// Cards: the credit limit the bank reports (nil when it doesn't).
+    var limit: Double? = nil
     var id: String { accountId }
 
     var appType: AccountType {
@@ -394,7 +396,8 @@ struct PlaidClient {
             guard let id = a["account_id"] as? String, let name = a["name"] as? String else { return nil }
             return PlaidAccountInfo(accountId: id, name: name, mask: a["mask"] as? String,
                                     type: a["type"] as? String ?? "other", subtype: a["subtype"] as? String,
-                                    current: (a["balances"] as? [String: Any])?["current"] as? Double)
+                                    current: (a["balances"] as? [String: Any])?["current"] as? Double,
+                                    limit: (a["balances"] as? [String: Any])?["limit"] as? Double)
         }
     }
 
@@ -697,12 +700,14 @@ enum PlaidSync {
         }
         item.retiredAccounts = gone.isEmpty ? nil : gone
         var bankBalances: [String: Double] = [:]   // app accountId → the bank's balance
+        var bankLimits: [String: Double] = [:]     // app accountId → the card's credit limit
         for pa in item.accounts {
             let target = map[pa.accountId] ?? (PlaidMapping.prefix + pa.accountId)
             map[pa.accountId] = target
             // Several bank accounts can feed one of yours (an old card and its replacement): add them up
             // rather than letting whichever comes last overwrite the others.
             if let b = pa.appBalance { bankBalances[target, default: 0] += b }
+            if pa.type == "credit", let l = pa.limit, l > 0 { bankLimits[target, default: 0] += l }
             // Existing accounts get their balance below, once new transactions have replaced matching hand-entered ones.
             if !accountsNow.contains(where: { $0.accountId == target }) {
                 let label = pa.mask.map { "\(item.institution) \(pa.name) ••\($0)" } ?? "\(item.institution) \(pa.name)"
@@ -737,6 +742,7 @@ enum PlaidSync {
         // The bank's balance plus hand-entered transactions (e.g. typed in on the phone) it hasn't reported yet.
         let remaining = (try? context.fetch(FetchDescriptor<TransactionRecord>())) ?? []
         for a in (try? context.fetch(FetchDescriptor<Account>())) ?? [] {
+            if let l = bankLimits[a.accountId] { a.creditLimit = l }
             guard let bank = bankBalances[a.accountId] else { continue }
             a.balance = ManualTransactionService.balance(
                 bank: bank, unreported: ManualTransactionService.unreported(in: a.accountId, from: remaining))

@@ -54,6 +54,12 @@ final class Account {
     /// When the latest Plaid sync attempt for this account failed, and why. Cleared by the next good sync.
     var plaidSyncFailedAt: Date? = nil
     var plaidSyncError: String? = nil
+    /// Cards: the credit limit. Set from the bank on each Plaid sync, or typed in.
+    var creditLimit: Double? = nil
+    /// Cards and loans: the yearly interest rate in percent (e.g. 24.99), typed in from a statement.
+    var aprPercent: Double? = nil
+    /// Cards: the day of the month the payment is due, typed in.
+    var paymentDueDay: Int? = nil
 
     init(id: UUID = UUID(), name: String, type: AccountType, accountId: String, bankName: String, balance: Double = 0,
          cashFlowOverride: Bool? = nil) {
