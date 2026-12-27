@@ -148,6 +148,9 @@ struct PlaidProblem: Equatable {
     var message: String
     var fix: Fix
 
+    /// The app's own code for an account the bank has stopped sending (often a replaced card).
+    static let accountNotReported = "ACCOUNT_NOT_REPORTED"
+
     init(error: String?) {
         let code = Self.code(in: error)
         self.code = code
@@ -156,6 +159,9 @@ struct PlaidProblem: Equatable {
              "INVALID_CREDENTIALS", "INVALID_MFA", "INVALID_UPDATED_USERNAME", "ITEM_LOCKED",
              "USER_SETUP_REQUIRED", "USER_INPUT_TIMEOUT", "MFA_NOT_SUPPORTED":
             message = "Your bank needs you to sign in again before Plaid can download anything."
+            fix = .reconnect
+        case Self.accountNotReported:
+            message = "The bank stopped sending this account. If the card was replaced, choose Reconnect… and tick the new card: it carries on in this account. If the new card already came in as its own account, pick this account for it in Settings → Bank connections."
             fix = .reconnect
         case "ACCESS_NOT_GRANTED", "NO_ACCOUNTS", "USER_PERMISSION_REVOKED", "NO_AUTH_ACCOUNTS":
             message = "The bank stopped sharing these accounts with Plaid. Reconnect and allow access to them again."

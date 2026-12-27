@@ -213,7 +213,7 @@ struct PlaidSettingsSection: View {
                         Button("Sync Now") { syncOne(item.itemId) }.disabled(busy || syncer.reconnecting != nil)
                         Button("Reconnect…") { syncer.reconnect(item.itemId, in: context) }
                             .disabled(busy || syncer.busy || syncer.reconnecting != nil)
-                            .help("Sign in to this bank again through Plaid when it asks for it. Keeps the same connection and history; no duplicates.")
+                            .help("Sign in to this bank again through Plaid when it asks for it, or to share a new or replacement card. Keeps the same connection and history; no duplicates.")
                         Button("Remove", role: .destructive) {
                             PlaidStore.remove(item.itemId); items = PlaidStore.items()
                             PlaidSync.forgetUnlinked(in: context)
@@ -235,7 +235,7 @@ struct PlaidSettingsSection: View {
                             ForEach(accounts) { Text($0.name).tag($0.accountId) }
                         }
                     }
-                    Text("Pick an account you already have to feed it, or leave on New account. Choose before the first sync; anything already imported from files is matched, not duplicated.")
+                    Text("Pick an account you already have to feed it, or leave on New account. A replacement card is matched to the old card's account by itself; if it came in as a new account, pick the old card's account here and its transactions move over.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
@@ -252,11 +252,18 @@ struct PlaidSettingsSection: View {
 
     private func mapping(_ itemId: String, _ plaidAccount: String) -> Binding<String> {
         Binding(
-            get: { items.first { $0.itemId == itemId }?.accountMap[plaidAccount].flatMap { $0.hasPrefix(PlaidMapping.prefix) ? "" : $0 } ?? "" },
+            // "New account" means the account the app made for this Plaid account; another one (even one the
+            // app made for an earlier card) shows by name.
+            get: { items.first { $0.itemId == itemId }?.accountMap[plaidAccount].flatMap { $0 == PlaidMapping.prefix + plaidAccount ? "" : $0 } ?? "" },
             set: { v in
                 guard let i = items.firstIndex(where: { $0.itemId == itemId }) else { return }
+                let before = items[i].accountMap[plaidAccount] ?? (PlaidMapping.prefix + plaidAccount)
                 items[i].accountMap[plaidAccount] = v.isEmpty ? nil : v
                 PlaidStore.save(items)
+                if !v.isEmpty, v != before {
+                    let n = PlaidSync.mergeAutoAccount(before, into: v, items: items, in: context)
+                    if n >= 0 { status = "Moved \(n) transaction\(n == 1 ? "" : "s") into \(accounts.first { $0.accountId == v }?.name ?? "that account"). Sync to update its balance." }
+                }
                 PlaidSync.forgetUnlinked(in: context)
             })
     }

@@ -105,3 +105,92 @@ final class PlaidPendingTests: XCTestCase {
         XCTAssertEqual(PlaidSyncReport.all(d).map(\.institution), ["TD", "Chase"])
     }
 }
+
+/// A card reissued with a new number: the new card carries on in the old card's account.
+@MainActor
+final class PlaidCardReplacementTests: XCTestCase {
+    private func card(_ id: String, _ name: String = "Sapphire", mask: String?, subtype: String = "credit card") -> PlaidAccountInfo {
+        PlaidAccountInfo(accountId: id, name: name, mask: mask, type: "credit", subtype: subtype, current: 100)
+    }
+
+    func testNewCardReplacesTheOnlyOldCardOfItsKind() {
+        let checking = PlaidAccountInfo(accountId: "chk", name: "Checking", mask: "0001", type: "depository", subtype: "checking", current: 5)
+        let m = PlaidMapping.replacements(fresh: [card("new", mask: "9999")], gone: [checking, card("old", mask: "1234")])
+        XCTAssertEqual(m, ["new": "old"])
+    }
+
+    func testSameNamePicksBetweenSeveralOldCards() {
+        let m = PlaidMapping.replacements(fresh: [card("new", "Freedom", mask: "9999")],
+                                          gone: [card("a", "Sapphire", mask: "1111"), card("b", "Freedom", mask: "2222")])
+        XCTAssertEqual(m, ["new": "b"])
+    }
+
+    func testAmbiguousCardsAreLeftForYou() {
+        let gone = [card("a", "Sapphire", mask: "1111"), card("b", "Freedom", mask: "2222")]
+        XCTAssertTrue(PlaidMapping.replacements(fresh: [card("new", "Ink", mask: "9999")], gone: gone).isEmpty)
+        let two = PlaidMapping.replacements(fresh: [card("n1", "Ink", mask: "1"), card("n2", "Other", mask: "2")],
+                                            gone: [card("a", "Sapphire", mask: "1111")])
+        XCTAssertTrue(two.isEmpty, "two new cards for one old one: don't guess")
+    }
+
+    func testDifferentKindIsNotAReplacement() {
+        let savings = PlaidAccountInfo(accountId: "new", name: "Savings", mask: "9", type: "depository", subtype: "savings", current: 1)
+        XCTAssertTrue(PlaidMapping.replacements(fresh: [savings], gone: [card("old", mask: "1234")]).isEmpty)
+    }
+
+    func testLabelGetsTheNewLastFour() {
+        XCTAssertEqual(PlaidMapping.renamed("Chase Sapphire ••1234", mask: "1234", to: "9999"), "Chase Sapphire ••9999")
+        XCTAssertNil(PlaidMapping.renamed("My Card", mask: "1234", to: "9999"), "a name you chose is left alone")
+        XCTAssertNil(PlaidMapping.renamed("Chase Sapphire ••1234", mask: "1234", to: "1234"))
+    }
+
+    func testStoppedAccountAsksForAReconnect() {
+        let p = PlaidProblem(error: "Chase stopped sending this account to Plaid (\(PlaidProblem.accountNotReported))")
+        XCTAssertEqual(p.fix, .reconnect)
+    }
+
+    func testOldItemsWithoutRetiredAccountsStillDecode() throws {
+        let json = #"[{"itemId":"i","institution":"Chase","accountMap":{},"accounts":[]}]"#.data(using: .utf8)!
+        let items = try JSONDecoder().decode([PlaidItem].self, from: json)
+        XCTAssertNil(items[0].retiredAccounts)
+    }
+
+    func testReplacementCardDoesNotRepeatTheOldCardsTransactions() throws {
+        let schema = Schema([Account.self, TransactionRecord.self, Envelope.self, RecurringBill.self,
+                             OFXProfile.self, CategoryRule.self, CustomCategory.self, SubscriptionMark.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        context.insert(Account(name: "Chase Sapphire ••1234", type: .creditCard, accountId: "plaid-old", bankName: "Chase", balance: -50))
+        context.insert(TransactionRecord(fitid: "plaid-t1", accountId: "plaid-old", accountName: "Chase Sapphire ••1234",
+                                         date: PlaidMapping.date("2026-12-20")!, name: "GROCER", amount: -42, type: .debit))
+        try context.save()
+        let resent = PlaidTransactionDTO(transaction_id: "t1-new", account_id: "new", amount: 42, date: "2026-12-20", name: "GROCER",
+                                         merchant_name: nil, pending: false)
+        let fresh = PlaidTransactionDTO(transaction_id: "t2", account_id: "new", amount: 10, date: "2026-12-26", name: "CAFE",
+                                        merchant_name: nil, pending: false)
+        var r = PlaidSyncReport(institution: "Chase", date: Date())
+        PlaidSync.apply(added: [resent, fresh], modified: [], removed: [], map: ["new": "plaid-old"],
+                        accountNames: ["plaid-old": "Chase Sapphire ••1234"], institution: "Chase", creditAccounts: ["new"],
+                        replacedTargets: ["plaid-old"], report: &r, in: context)
+        try context.save()
+        let all = try context.fetch(FetchDescriptor<TransactionRecord>())
+        XCTAssertEqual(all.count, 2, "the resent transaction is matched to the old card's copy")
+        XCTAssertTrue(all.allSatisfy { $0.accountId == "plaid-old" })
+        XCTAssertEqual(r.added.count, 1)
+    }
+
+    func testPointingANewAccountAtYoursMovesItsTransactions() throws {
+        let schema = Schema([Account.self, TransactionRecord.self, Envelope.self, RecurringBill.self,
+                             OFXProfile.self, CategoryRule.self, CustomCategory.self, SubscriptionMark.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        context.insert(Account(name: "Old Card", type: .creditCard, accountId: "plaid-old", bankName: "Chase", balance: -50))
+        context.insert(Account(name: "Chase Sapphire ••9999", type: .creditCard, accountId: "plaid-new", bankName: "Chase", balance: -10))
+        context.insert(TransactionRecord(fitid: "plaid-t2", accountId: "plaid-new", accountName: "Chase Sapphire ••9999",
+                                         date: Date(), name: "CAFE", amount: -10, type: .debit))
+        try context.save()
+        let items = [PlaidItem(itemId: "i", institution: "Chase", accountMap: ["old": "plaid-old", "new": "plaid-old"])]
+        XCTAssertEqual(PlaidSync.mergeAutoAccount("plaid-new", into: "plaid-old", items: items, in: context), 1)
+        let accounts = try context.fetch(FetchDescriptor<Account>())
+        XCTAssertEqual(accounts.map(\.accountId), ["plaid-old"], "the empty account is gone, so its balance isn't counted twice")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<TransactionRecord>()).first?.accountId, "plaid-old")
+    }
+}

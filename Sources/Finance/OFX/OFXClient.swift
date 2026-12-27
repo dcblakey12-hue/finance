@@ -162,6 +162,9 @@ struct PlaidItem: Codable, Identifiable, Equatable {
     /// Plaid account_id → the app's Account.accountId it feeds. Missing = a new account is created on sync.
     var accountMap: [String: String] = [:]
     var accounts: [PlaidAccountInfo] = []
+    /// Accounts the bank used to report and has stopped reporting (e.g. a card that was replaced),
+    /// kept so a replacement card can carry on in the same app account once it is shared.
+    var retiredAccounts: [PlaidAccountInfo]? = nil
     var id: String { itemId }
 }
 
@@ -237,9 +240,11 @@ enum PlaidMapping {
     /// an existing, unclaimed record of the same amount within 2 days so it isn't added twice.
     /// Returns the Plaid transactions that are genuinely new and the existing records to re-tag.
     @MainActor
-    static func splitKnown(_ incoming: [OFXTransaction], existing: [TransactionRecord],
+    /// With `includeSynced`, records that came from Plaid count too: used for a replacement card, whose
+    /// new account can resend the old card's recent transactions under new ids.
+    static func splitKnown(_ incoming: [OFXTransaction], existing: [TransactionRecord], includeSynced: Bool = false,
                            calendar: Calendar = .current) -> (new: [OFXTransaction], adopt: [(record: TransactionRecord, fitid: String)]) {
-        var pool = existing.filter { !$0.fitid.hasPrefix(prefix) && !ManualTransactionService.isManual($0) }
+        var pool = existing.filter { (includeSynced || !$0.fitid.hasPrefix(prefix)) && !ManualTransactionService.isManual($0) }
         var new: [OFXTransaction] = [], adopt: [(record: TransactionRecord, fitid: String)] = []
         for t in incoming {
             if let i = pool.firstIndex(where: {
@@ -250,6 +255,32 @@ enum PlaidMapping {
             } else { new.append(t) }
         }
         return (new, adopt)
+    }
+
+    /// A card reissued with a new number can come back from Plaid as a brand-new account while the old
+    /// one stops being reported. Pair each new, unmapped account with the one old account it replaces:
+    /// same type and subtype, and either the only such old account or the only one with the same name.
+    /// Returns new Plaid account id → old Plaid account id.
+    static func replacements(fresh: [PlaidAccountInfo], gone: [PlaidAccountInfo]) -> [String: String] {
+        var out: [String: String] = [:]
+        var left = gone
+        for f in fresh {
+            let sameKind = left.filter { $0.type == f.type && ($0.subtype ?? "") == (f.subtype ?? "") }
+            let sameName = sameKind.filter { $0.name.caseInsensitiveCompare(f.name) == .orderedSame }
+            guard let old = sameKind.count == 1 ? sameKind.first : (sameName.count == 1 ? sameName.first : nil) else { continue }
+            // Two new accounts wanting the same old one: leave both for you to choose in Settings.
+            if fresh.filter({ $0.accountId != f.accountId && $0.type == f.type && ($0.subtype ?? "") == (f.subtype ?? "") }).count > 0,
+               sameKind.count == 1, sameName.count != 1 { continue }
+            out[f.accountId] = old.accountId
+            left.removeAll { $0.accountId == old.accountId }
+        }
+        return out
+    }
+
+    /// An account name the app made, like "Chase Sapphire ••1234", with the card's new last four.
+    static func renamed(_ name: String, mask old: String?, to new: String?) -> String? {
+        guard let old, let new, old != new, name.hasSuffix("••\(old)") else { return nil }
+        return String(name.dropLast(old.count)) + new
     }
 }
 
@@ -298,13 +329,18 @@ struct PlaidClient {
 
     /// Start connecting a bank: returns the link token and the page to open in the browser.
     /// With an access token, Plaid opens in update mode instead: the person signs in to the same bank
-    /// again and the existing connection (and its history) carries on, with no new accounts.
+    /// again and the existing connection (and its history) carries on. Account selection is on, so a
+    /// new or replacement card at the same bank can be shared too.
     func startLink(updating accessToken: String? = nil) async throws -> (linkToken: String, url: URL) {
         var body: [String: Any] = [
             "client_name": "Finance", "language": "en", "country_codes": ["US"],
             "user": ["client_user_id": "finance-mac"], "hosted_link": [String: Any](),
         ]
-        if let accessToken { body["access_token"] = accessToken } else { body["products"] = ["transactions"] }
+        if let accessToken {
+            body["access_token"] = accessToken
+            // Lets you tick accounts the bank has added since, such as a replacement card with a new number.
+            body["update"] = ["account_selection_enabled": true]
+        } else { body["products"] = ["transactions"] }
         let r = try await call("/link/token/create", body)
         guard let tok = r["link_token"] as? String, let s = r["hosted_link_url"] as? String, let u = URL(string: s) else { throw PlaidError.badResponse }
         return (tok, u)
@@ -540,6 +576,29 @@ enum PlaidSync {
         }
     }
 
+    /// After you point a Plaid account at one of your accounts: if it had been feeding an account the app
+    /// made for it (e.g. a replacement card that came in as a new account), move that account's
+    /// transactions into yours and delete the empty one, so its balance isn't counted twice.
+    /// Returns how many moved, or -1 if there was nothing to merge.
+    @discardableResult
+    static func mergeAutoAccount(_ from: String, into to: String, items: [PlaidItem], in context: ModelContext) -> Int {
+        guard from != to, from.hasPrefix(PlaidMapping.prefix),
+              !items.contains(where: { $0.accountMap.values.contains(from) }) else { return -1 }
+        let accounts = (try? context.fetch(FetchDescriptor<Account>())) ?? []
+        guard let source = accounts.first(where: { $0.accountId == from }),
+              let dest = accounts.first(where: { $0.accountId == to }) else { return -1 }
+        let txs = ((try? context.fetch(FetchDescriptor<TransactionRecord>())) ?? []).filter { $0.accountId == from }
+        for t in txs { t.accountId = dest.accountId; t.accountName = dest.name }
+        for bill in (try? context.fetch(FetchDescriptor<RecurringBill>())) ?? [] {
+            if bill.accountId == from { bill.accountId = to }
+            if bill.fromAccountId == from { bill.fromAccountId = to }
+            if bill.toAccountId == from { bill.toAccountId = to }
+        }
+        context.delete(source)
+        try? context.save()
+        return txs.count
+    }
+
     /// Forget sync times on accounts no linked bank feeds any more (after removing a bank or re-pointing an account).
     static func forgetUnlinked(in context: ModelContext) {
         guard !DemoMode.isOn else { return }   // the demo has no bank links of its own
@@ -559,11 +618,43 @@ enum PlaidSync {
             throw PlaidError.api("This bank connection is missing its access token. Remove it and connect again.")
         }
         var item = items[idx]
+        let known = item.accounts + (item.retiredAccounts ?? [])
         item.accounts = try await client.accounts(token)
 
         // Where each Plaid account goes: a chosen existing account, or a new one.
         var map = item.accountMap
         let accountsNow = (try? context.fetch(FetchDescriptor<Account>())) ?? []
+
+        // A replaced card: the old account stopped coming and a new one of the same kind arrived.
+        // The new one carries on in the old one's app account instead of starting a new account.
+        let reported = Set(item.accounts.map(\.accountId))
+        var gone: [PlaidAccountInfo] = []
+        for k in known where !reported.contains(k.accountId) && map[k.accountId] != nil && !gone.contains(where: { $0.accountId == k.accountId }) {
+            gone.append(k)
+        }
+        let fresh = item.accounts.filter { map[$0.accountId] == nil }
+        var changes: [String] = []
+        var replacedTargets = Set<String>()
+        for (newId, oldId) in PlaidMapping.replacements(fresh: fresh, gone: gone) {
+            guard let target = map[oldId], let new = item.accounts.first(where: { $0.accountId == newId }),
+                  let old = gone.first(where: { $0.accountId == oldId }) else { continue }
+            map[newId] = target
+            replacedTargets.insert(target)
+            gone.removeAll { $0.accountId == oldId }
+            let appName = accountsNow.first { $0.accountId == target }?.name ?? old.name
+            changes.append("\(new.name)\(new.mask.map { " ••\($0)" } ?? "") replaces \(old.mask.map { "••\($0)" } ?? old.name) and now feeds “\(appName)”.")
+            if let a = accountsNow.first(where: { $0.accountId == target }),
+               let n = PlaidMapping.renamed(a.name, mask: old.mask, to: new.mask) { a.name = n }
+        }
+        // Same account, new last four (Plaid kept the account id): keep the app's label in step.
+        for pa in item.accounts {
+            guard let before = known.first(where: { $0.accountId == pa.accountId }), let target = map[pa.accountId],
+                  let a = accountsNow.first(where: { $0.accountId == target }),
+                  let n = PlaidMapping.renamed(a.name, mask: before.mask, to: pa.mask) else { continue }
+            a.name = n
+            changes.append("\(pa.name) now ends in ••\(pa.mask ?? "").")
+        }
+        item.retiredAccounts = gone.isEmpty ? nil : gone
         var bankBalances: [String: Double] = [:]   // app accountId → the bank's balance
         for pa in item.accounts {
             let target = map[pa.accountId] ?? (PlaidMapping.prefix + pa.accountId)
@@ -588,12 +679,18 @@ enum PlaidSync {
         }
 
         var report = PlaidSyncReport(institution: item.institution, date: Date())
+        let stillFed = Set(item.accounts.compactMap { map[$0.accountId] })
+        let stopped = gone.filter { map[$0.accountId].map { !stillFed.contains($0) } ?? false }
+        for g in stopped {
+            changes.append("The bank stopped sending \(g.name)\(g.mask.map { " ••\($0)" } ?? ""). If the card was replaced, choose Reconnect… and tick the new card; if the new card already came in as its own account, pick the old card's account for it in Settings.")
+        }
+        if !changes.isEmpty { report.accountChanges = changes }
         let names = Dictionary(item.accounts.map { pa in
             (map[pa.accountId] ?? "", accountsNow.first { $0.accountId == map[pa.accountId] }?.name ?? pa.name) },
             uniquingKeysWith: { a, _ in a })
         apply(added: added, modified: modified, removed: removed, map: map, accountNames: names,
               institution: item.institution, creditAccounts: Set(item.accounts.filter { $0.type == "credit" }.map(\.accountId)),
-              report: &report, in: context)
+              replacedTargets: replacedTargets, report: &report, in: context)
         // The bank's balance plus hand-entered transactions (e.g. typed in on the phone) it hasn't reported yet.
         let remaining = (try? context.fetch(FetchDescriptor<TransactionRecord>())) ?? []
         for a in (try? context.fetch(FetchDescriptor<Account>())) ?? [] {
@@ -604,7 +701,13 @@ enum PlaidSync {
         // Only a sync that was saved counts: if saving fails, the error is recorded as a failed sync.
         try context.save()
         // The accounts the bank reported this time are now up to date.
-        recordSuccess(Set(item.accounts.compactMap { map[$0.accountId] }), in: context)
+        recordSuccess(stillFed, in: context)
+        // An account the bank no longer sends gets no updates: say so on it instead of letting it go quiet.
+        let quiet = Set(stopped.compactMap { map[$0.accountId] })
+        for a in (try? context.fetch(FetchDescriptor<Account>())) ?? [] where quiet.contains(a.accountId) {
+            a.plaidSyncFailedAt = Date()
+            a.plaidSyncError = "\(item.institution) stopped sending this account to Plaid (\(PlaidProblem.accountNotReported))"
+        }
         try? context.save()
 
         item.cursor = cursor
