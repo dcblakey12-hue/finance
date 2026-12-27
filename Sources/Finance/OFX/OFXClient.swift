@@ -627,6 +627,19 @@ enum PlaidSync {
         return txs.count
     }
 
+    /// The last four digits to show for an account. Accounts a sync made have Plaid's internal id, so
+    /// use the card or account number ending that the bank reports instead.
+    static func lastFour(of accountId: String) -> String {
+        guard accountId.hasPrefix(PlaidMapping.prefix) else { return String(accountId.suffix(4)) }
+        for item in PlaidStore.items() {
+            for pa in item.accounts + (item.retiredAccounts ?? [])
+            where (item.accountMap[pa.accountId] ?? PlaidMapping.prefix + pa.accountId) == accountId {
+                if let m = pa.mask { return m }
+            }
+        }
+        return String(accountId.suffix(4))
+    }
+
     /// Forget sync times on accounts no linked bank feeds any more (after removing a bank or re-pointing an account).
     static func forgetUnlinked(in context: ModelContext) {
         guard !DemoMode.isOn else { return }   // the demo has no bank links of its own

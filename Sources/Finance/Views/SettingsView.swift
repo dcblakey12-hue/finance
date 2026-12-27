@@ -231,8 +231,10 @@ struct PlaidSettingsSection: View {
                     }
                     ForEach(item.accounts) { pa in
                         Picker("\(pa.name)\(pa.mask.map { " ••\($0)" } ?? "")", selection: mapping(item.itemId, pa.accountId)) {
-                            Text("New account").tag("")
-                            ForEach(accounts) { Text($0.name).tag($0.accountId) }
+                            // "" is the account the app made for this card; name it once it exists.
+                            Text(accounts.first { $0.accountId == PlaidMapping.prefix + pa.accountId }
+                                    .map { "\($0.name) (made by sync)" } ?? "New account").tag("")
+                            ForEach(accounts.filter { $0.accountId != PlaidMapping.prefix + pa.accountId }) { Text($0.name).tag($0.accountId) }
                         }
                     }
                     Text("Pick an account you already have to feed it, or leave on New account. A replacement card is matched to the old card's account by itself; if it came in as a new account, pick the old card's account here and its transactions move over.")

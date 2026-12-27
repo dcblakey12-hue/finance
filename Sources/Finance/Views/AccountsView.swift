@@ -26,7 +26,7 @@ struct AccountsView: View {
                             Image(systemName: icon(for: a.type)).foregroundStyle(.secondary)
                             VStack(alignment: .leading) {
                                 Text(a.name).font(.headline)
-                                Text("\(a.bankName) •••\(a.accountId.suffix(4))").font(.caption).foregroundStyle(.secondary)
+                                Text("\(a.bankName) •••\(PlaidSync.lastFour(of: a.accountId))").font(.caption).foregroundStyle(.secondary)
                                 if let sync = PlaidSyncStatus(a) {
                                     HStack(spacing: 3) {
                                         if sync.isWarning { Image(systemName: "exclamationmark.triangle.fill") }
