@@ -587,13 +587,34 @@ enum PlaidSync {
         let accounts = (try? context.fetch(FetchDescriptor<Account>())) ?? []
         guard let source = accounts.first(where: { $0.accountId == from }),
               let dest = accounts.first(where: { $0.accountId == to }) else { return -1 }
+        return merge(source, into: dest, in: context)
+    }
+
+    /// Combine two accounts that are really one (e.g. an old card and its replacement): `source`'s
+    /// transactions and bills move to `dest`, any bank connection feeding `source` feeds `dest`, and
+    /// `source` is deleted. `dest` keeps its name and balance. Returns how many transactions moved.
+    @discardableResult
+    static func merge(_ source: Account, into dest: Account, in context: ModelContext) -> Int {
+        let from = source.accountId, to = dest.accountId
+        guard from != to else { return 0 }
         let txs = ((try? context.fetch(FetchDescriptor<TransactionRecord>())) ?? []).filter { $0.accountId == from }
-        for t in txs { t.accountId = dest.accountId; t.accountName = dest.name }
+        for t in txs { t.accountId = to; t.accountName = dest.name }
         for bill in (try? context.fetch(FetchDescriptor<RecurringBill>())) ?? [] {
             if bill.accountId == from { bill.accountId = to }
             if bill.fromAccountId == from { bill.fromAccountId = to }
             if bill.toAccountId == from { bill.toAccountId = to }
         }
+        // Bank links that fed the old account (including the implicit "plaid-<id>" one) now feed this one.
+        var items = PlaidStore.items(), changed = false
+        for i in items.indices {
+            for pa in items[i].accounts + (items[i].retiredAccounts ?? [])
+            where (items[i].accountMap[pa.accountId] ?? (PlaidMapping.prefix + pa.accountId)) == from {
+                items[i].accountMap[pa.accountId] = to; changed = true
+            }
+            for (k, v) in items[i].accountMap where v == from { items[i].accountMap[k] = to; changed = true }
+        }
+        if changed { PlaidStore.save(items) }
+        if dest.plaidLastSync == nil { dest.plaidLastSync = source.plaidLastSync }
         context.delete(source)
         try? context.save()
         return txs.count

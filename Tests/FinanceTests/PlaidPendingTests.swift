@@ -195,6 +195,26 @@ final class PlaidCardReplacementTests: XCTestCase {
     }
 }
 
+@MainActor
+final class AccountMergeTests: XCTestCase {
+    func testMergeMovesHistoryAndKeepsTheDestinationBalance() throws {
+        let schema = Schema([Account.self, TransactionRecord.self, Envelope.self, RecurringBill.self,
+                             OFXProfile.self, CategoryRule.self, CustomCategory.self, SubscriptionMark.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let old = Account(name: "Old Card", type: .creditCard, accountId: "plaid-old", bankName: "Chase", balance: 120)
+        let new = Account(name: "Chase Card ••9999", type: .creditCard, accountId: "plaid-new", bankName: "Chase", balance: -340)
+        context.insert(old); context.insert(new)
+        context.insert(TransactionRecord(fitid: "plaid-a", accountId: "plaid-old", accountName: "Old Card",
+                                         date: Date(), name: "GROCER", amount: -20, type: .debit))
+        try context.save()
+        XCTAssertEqual(PlaidSync.merge(old, into: new, in: context), 1)
+        let accounts = try context.fetch(FetchDescriptor<Account>())
+        XCTAssertEqual(accounts.map(\.accountId), ["plaid-new"])
+        XCTAssertEqual(accounts[0].balance, -340, "the account the bank feeds keeps its balance")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<TransactionRecord>()).first?.accountId, "plaid-new")
+    }
+}
+
 final class PlaidStaleFixTests: XCTestCase {
     func testStaleAccountOffersReconnect() {
         XCTAssertEqual(PlaidProblem.stale.fix, .reconnect)

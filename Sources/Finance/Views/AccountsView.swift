@@ -15,6 +15,7 @@ struct AccountsView: View {
     @State private var selection = Set<UUID>()
     @State private var editor: AccountEditor?
     @State private var pendingDelete: Account?
+    @State private var pendingMerge: (source: Account, dest: Account)?
 
     var body: some View {
         List(selection: $selection) {
@@ -72,6 +73,14 @@ struct AccountsView: View {
                 Button("Edit…") { editor = AccountEditor(account: a) }
                 Toggle("Include in Spending & Cash Flow", isOn: Binding(
                     get: { a.countsInCashFlow }, set: { a.countsInCashFlow = $0; try? context.save() }))
+                Menu("Merge Into") {
+                    // Same kind first: the usual case is an old card and its replacement.
+                    let others = accounts.filter { $0.id != a.id }
+                    ForEach(others.filter { $0.type == a.type } + others.filter { $0.type != a.type }) { d in
+                        Button(d.name) { pendingMerge = (a, d) }
+                    }
+                }
+                .help("Combine this account with another one, e.g. an old card and its replacement.")
                 Divider()
                 Button("Delete…", role: .destructive) { pendingDelete = a }
             }
@@ -112,6 +121,20 @@ struct AccountsView: View {
         } message: {
             Text("This can't be undone. Re-importing the account's OFX file brings its transactions back.")
         }
+        .confirmationDialog(mergeTitle, isPresented: Binding(
+            get: { pendingMerge != nil }, set: { if !$0 { pendingMerge = nil } }
+        ), titleVisibility: .visible) {
+            Button("Merge") {
+                if let m = pendingMerge {
+                    selection.remove(m.source.id)
+                    PlaidSync.merge(m.source, into: m.dest, in: context)
+                }
+                pendingMerge = nil
+            }
+            Button("Cancel", role: .cancel) { pendingMerge = nil }
+        } message: {
+            Text(pendingMerge.map { "Its transactions and bills move to “\($0.dest.name)”, which keeps its name and balance. Bank syncs that fed “\($0.source.name)” go to “\($0.dest.name)”. “\($0.source.name)” is then deleted." } ?? "")
+        }
     }
 
     // MARK: - Helpers
@@ -119,6 +142,12 @@ struct AccountsView: View {
     private func account(for ids: Set<UUID>) -> Account? {
         guard ids.count == 1, let id = ids.first else { return nil }
         return accounts.first { $0.id == id }
+    }
+
+    private var mergeTitle: String {
+        guard let m = pendingMerge else { return "Merge accounts?" }
+        let n = transactions.filter { $0.accountId == m.source.accountId }.count
+        return "Merge “\(m.source.name)” (\(n) transaction\(n == 1 ? "" : "s")) into “\(m.dest.name)”?"
     }
 
     private var deleteTitle: String {
