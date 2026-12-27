@@ -133,7 +133,7 @@ struct AccountsView: View {
             }
             Button("Cancel", role: .cancel) { pendingMerge = nil }
         } message: {
-            Text(pendingMerge.map { "Its transactions and bills move to “\($0.dest.name)”, which keeps its name and balance. Bank syncs that fed “\($0.source.name)” go to “\($0.dest.name)”. “\($0.source.name)” is then deleted." } ?? "")
+            Text(pendingMerge.map { "Its transactions and bills move to “\($0.dest.name)”, which keeps its name. The balance comes from whichever account the bank updated most recently. Bank syncs that fed “\($0.source.name)” go to “\($0.dest.name)”. “\($0.source.name)” is then deleted." } ?? "")
         }
     }
 

@@ -213,6 +213,22 @@ final class AccountMergeTests: XCTestCase {
         XCTAssertEqual(accounts[0].balance, -340, "the account the bank feeds keeps its balance")
         XCTAssertEqual(try context.fetch(FetchDescriptor<TransactionRecord>()).first?.accountId, "plaid-new")
     }
+
+    func testMergingTheNewCardIntoTheOldOneTakesTheNewCardsBalance() throws {
+        let schema = Schema([Account.self, TransactionRecord.self, Envelope.self, RecurringBill.self,
+                             OFXProfile.self, CategoryRule.self, CustomCategory.self, SubscriptionMark.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let old = Account(name: "Old Card", type: .creditCard, accountId: "plaid-old", bankName: "Chase", balance: 120)
+        old.plaidLastSync = Date(timeIntervalSinceNow: -40 * 86400)
+        let new = Account(name: "Chase Card ••9999", type: .creditCard, accountId: "plaid-new", bankName: "Chase", balance: -340)
+        new.plaidLastSync = Date()
+        context.insert(old); context.insert(new)
+        try context.save()
+        PlaidSync.merge(new, into: old, in: context)
+        let kept = try context.fetch(FetchDescriptor<Account>())
+        XCTAssertEqual(kept.map(\.name), ["Old Card"])
+        XCTAssertEqual(kept[0].balance, -340, "the bank updated the new card last, so its balance wins")
+    }
 }
 
 final class PlaidStaleFixTests: XCTestCase {

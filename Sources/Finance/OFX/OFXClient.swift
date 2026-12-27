@@ -592,7 +592,8 @@ enum PlaidSync {
 
     /// Combine two accounts that are really one (e.g. an old card and its replacement): `source`'s
     /// transactions and bills move to `dest`, any bank connection feeding `source` feeds `dest`, and
-    /// `source` is deleted. `dest` keeps its name and balance. Returns how many transactions moved.
+    /// `source` is deleted. `dest` keeps its name; it takes `source`'s balance if the bank updated
+    /// `source` more recently. Returns how many transactions moved.
     @discardableResult
     static func merge(_ source: Account, into dest: Account, in context: ModelContext) -> Int {
         let from = source.accountId, to = dest.accountId
@@ -614,7 +615,13 @@ enum PlaidSync {
             for (k, v) in items[i].accountMap where v == from { items[i].accountMap[k] = to; changed = true }
         }
         if changed { PlaidStore.save(items) }
-        if dest.plaidLastSync == nil { dest.plaidLastSync = source.plaidLastSync }
+        // Whichever account the bank updated last has the real balance (e.g. the replacement card).
+        if let s = source.plaidLastSync, s > (dest.plaidLastSync ?? .distantPast) {
+            dest.balance = source.balance
+            dest.plaidLastSync = s
+            dest.plaidSyncFailedAt = source.plaidSyncFailedAt
+            dest.plaidSyncError = source.plaidSyncError
+        }
         context.delete(source)
         try? context.save()
         return txs.count
