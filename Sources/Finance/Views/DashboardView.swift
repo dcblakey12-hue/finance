@@ -458,10 +458,10 @@ struct CreditCardsPanel: View {
                 }
 
                 HStack(spacing: 14) {
-                    KpiCard(title: "To pay off every card", value: money(max(owed, 0)), icon: "checkmark.seal",
-                            caption: withStatement.isEmpty ? "Add statement closing days to see what's due"
-                                : "\(money(statementLeft)) still to pay on statements"
-                                  + (withStatement.count < cards.count ? " (\(withStatement.count) of \(cards.count) cards)" : ""),
+                    KpiCard(title: "Due on statements", value: withStatement.isEmpty ? "—" : money(statementLeft), icon: "checkmark.seal",
+                            caption: (withStatement.isEmpty ? "Add statement closing days • " : "")
+                                + "\(short(max(owed, 0))) clears every card"
+                                + (!withStatement.isEmpty && withStatement.count < cards.count ? " • \(withStatement.count) of \(cards.count) cards set up" : ""),
                             tint: statementLeft > 0 ? .orange : nil)
                     KpiCard(title: "Owed on cards", value: money(owed), icon: "creditcard.fill",
                             caption: abs(monthChange) < 1 ? "About the same as last month-end"
