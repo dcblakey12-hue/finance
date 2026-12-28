@@ -433,7 +433,7 @@ struct CreditCardsPanel: View {
         let cards = CardDebt.cards(
             cardAccounts.map { CardDebt.Input(accountId: $0.accountId, name: $0.name, balanceToday: book.today($0),
                                               limit: $0.creditLimit, aprPercent: $0.aprPercent, dueDay: $0.paymentDueDay,
-                                              payInFull: $0.paysInFull) },
+                                              payInFull: $0.paysInFull, statementClosingDay: $0.statementClosingDay) },
             transactions: cardTx.map { (accountId: $0.accountId, date: $0.date, amount: $0.amount, isPending: $0.isPending) },
             schedules: bills.filter(\.isActive).map { $0.item(accountNames: names) })
         let owed = cards.reduce(0) { $0 + $1.owed }
@@ -446,6 +446,8 @@ struct CreditCardsPanel: View {
         let paid = cards.reduce(0) { $0 + $1.paidThisMonth }
         let interest = CardDebt.monthlyInterest(cards)
         let unpaid = cards.filter(\.needsPayment)
+        let withStatement = cards.filter { $0.statementBalance != nil }
+        let statementLeft = withStatement.reduce(0) { $0 + ($1.statementLeftToPay ?? 0) }
 
         if !cardAccounts.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
@@ -456,6 +458,11 @@ struct CreditCardsPanel: View {
                 }
 
                 HStack(spacing: 14) {
+                    KpiCard(title: "To pay off every card", value: money(max(owed, 0)), icon: "checkmark.seal",
+                            caption: withStatement.isEmpty ? "Add statement closing days to see what's due"
+                                : "\(money(statementLeft)) still to pay on statements"
+                                  + (withStatement.count < cards.count ? " (\(withStatement.count) of \(cards.count) cards)" : ""),
+                            tint: statementLeft > 0 ? .orange : nil)
                     KpiCard(title: "Owed on cards", value: money(owed), icon: "creditcard.fill",
                             caption: abs(monthChange) < 1 ? "About the same as last month-end"
                                 : "\(monthChange > 0 ? "Up" : "Down") \(short(abs(monthChange))) since last month-end",
@@ -517,6 +524,12 @@ struct CreditCardsPanel: View {
                 Text(money(c.owed)).monospacedDigit().foregroundStyle(c.owed > 0 ? .red : .green)
                 Button { editing = accounts.first { $0.accountId == c.accountId } } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Interest rate, credit limit and due day")
+            }
+            if let s = c.statementBalance, let d = c.statementDate {
+                let left = c.statementLeftToPay ?? 0
+                Text("Statement \(money(s)) (closed \(d.formatted(.dateTime.month(.abbreviated).day())))"
+                     + (left > 0.005 ? " • \(money(left)) left to pay" : " • paid"))
+                    .font(.caption2).foregroundStyle(left > 0.005 ? .orange : .green)
             }
             if let u = c.utilization, let l = c.limit {
                 ProgressView(value: min(u, 1)).tint(color(u))
@@ -625,10 +638,14 @@ struct CardDetailsEditor: View {
                 Text("Not set").tag(Int?.none)
                 ForEach(1...31, id: \.self) { Text("\($0)").tag(Int?.some($0)) }
             }
+            Picker("Statement closes on day", selection: $account.statementClosingDay) {
+                Text("Not set").tag(Int?.none)
+                ForEach(1...31, id: \.self) { Text("\($0)").tag(Int?.some($0)) }
+            }
             Toggle("Pay in full every month (charge card)", isOn: Binding(
                 get: { account.paysInFull }, set: { account.payInFullOverride = $0 }))
                 .help("A charge card such as an Amex Green can't carry a balance: the payoff plan pays it in full first.")
-            Text("The rate is on your statement. A synced card's limit comes from the bank and is updated on each sync.")
+            Text("The rate and closing date are on your statement. A synced card's limit comes from the bank and is updated on each sync.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack { Spacer(); Button("Done", action: onDone).keyboardShortcut(.defaultAction) }
         }

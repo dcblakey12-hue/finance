@@ -867,6 +867,13 @@ enum CardDebt {
         var dueDay: Int?
         /// A charge card: paid in full every month, never carried.
         var payInFull: Bool = false
+        /// What the last statement said you owed, worked out from the closing day (nil without one).
+        var statementBalance: Double? = nil
+        var statementDate: Date? = nil
+        /// Payments and refunds since that statement closed.
+        var paidSinceStatement: Double = 0
+        /// What's still to pay on the last statement to owe no interest.
+        var statementLeftToPay: Double? { statementBalance.map { max($0 - paidSinceStatement, 0) } }
         /// Purchases (and fees and interest) this month, positive.
         var chargedThisMonth: Double
         /// Payments and refunds this month, positive.
@@ -890,9 +897,24 @@ enum CardDebt {
         var balanceToday: Double
         var limit: Double?, aprPercent: Double?, dueDay: Int?
         var payInFull: Bool = false
+        var statementClosingDay: Int? = nil
     }
 
     static let paymentWindowDays = 35
+
+    /// The most recent statement closing date on or before today (a day past a short month's end
+    /// closes on its last day).
+    static func lastClosing(day: Int, today: Date, calendar: Calendar = .current) -> Date? {
+        let start = calendar.startOfDay(for: today)
+        for back in 0...1 {
+            guard let month = calendar.date(byAdding: .month, value: -back, to: start),
+                  let days = calendar.range(of: .day, in: .month, for: month)?.count else { continue }
+            var c = calendar.dateComponents([.year, .month], from: month)
+            c.day = min(max(day, 1), days)
+            if let d = calendar.date(from: c), d <= start { return d }
+        }
+        return nil
+    }
 
     /// Utilization bands: under 30% is good, 30–50% fair, over 50% high.
     enum Level { case good, fair, high }
@@ -911,8 +933,18 @@ enum CardDebt {
                 guard let d = s.rule.nextDate(from: start, calendar: calendar), d <= windowEnd else { continue }
                 if next == nil || d < next!.date { next = (d, abs(s.amount)) }
             }
+            // The statement balance: today's balance with everything after the closing day taken back out.
+            var statement: Double?, closed: Date?, paidSince = 0.0
+            if let cd = i.statementClosingDay, let close = lastClosing(day: cd, today: start, calendar: calendar),
+               let after = calendar.date(byAdding: .day, value: 1, to: close) {
+                let since = transactions.filter { $0.accountId == i.accountId && !$0.isPending && $0.date >= after && $0.date < tomorrow }
+                statement = -(i.balanceToday - since.reduce(0) { $0 + $1.amount })
+                paidSince = since.filter { $0.amount > 0 }.reduce(0) { $0 + $1.amount }
+                closed = close
+            }
             return Card(accountId: i.accountId, name: i.name, owed: -i.balanceToday, limit: i.limit, aprPercent: i.aprPercent,
                         dueDay: i.dueDay, payInFull: i.payInFull,
+                        statementBalance: statement, statementDate: closed, paidSinceStatement: paidSince,
                         chargedThisMonth: -mine.filter { $0.amount < 0 }.reduce(0) { $0 + $1.amount },
                         paidThisMonth: mine.filter { $0.amount > 0 }.reduce(0) { $0 + $1.amount },
                         nextPayment: next)

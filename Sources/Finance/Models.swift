@@ -60,6 +60,8 @@ final class Account {
     var aprPercent: Double? = nil
     /// Cards: the day of the month the payment is due, typed in.
     var paymentDueDay: Int? = nil
+    /// Cards: the day of the month the statement closes, typed in. Used to work out the statement balance.
+    var statementClosingDay: Int? = nil
     /// Cards: the balance must be paid in full each month (a charge card such as an Amex Green).
     /// Nil = guess: an American Express card with no interest rate entered.
     var payInFullOverride: Bool? = nil

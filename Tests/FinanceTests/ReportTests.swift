@@ -135,6 +135,24 @@ final class CardDebtTests: XCTestCase {
         XCTAssertTrue(c.needsPayment)
     }
 
+    func testStatementBalanceFromTheClosingDay() {
+        let c = CardDebt.cards(
+            [.init(accountId: "v", name: "Visa", balanceToday: -900, limit: nil, aprPercent: nil, dueDay: nil, statementClosingDay: 15)],
+            transactions: [("v", d(2026, 12, 14), -100, false),   // on the statement
+                           ("v", d(2026, 12, 18), -300, false),   // after it closed
+                           ("v", d(2026, 12, 20), 250, false)],   // a payment after it closed
+            schedules: [], today: d(2026, 12, 27), calendar: cal)[0]
+        XCTAssertEqual(c.statementBalance!, 850, accuracy: 0.001, "900 owed now, less 300 spent since, plus 250 paid since")
+        XCTAssertEqual(cal.component(.day, from: c.statementDate!), 15)
+        XCTAssertEqual(c.statementLeftToPay!, 600, accuracy: 0.001)
+    }
+
+    func testClosingDayEarlierThisMonthOrLastMonth() {
+        XCTAssertEqual(CardDebt.lastClosing(day: 31, today: d(2026, 3, 10), calendar: cal).map { cal.component(.day, from: $0) }, 28,
+                       "February closes on its last day")
+        XCTAssertEqual(CardDebt.lastClosing(day: 5, today: d(2026, 3, 10), calendar: cal).map { cal.component(.month, from: $0) }, 3)
+    }
+
     func testScheduledTransferIsTheNextPayment() {
         let pay = ScheduleItem(name: "Pay Visa", amount: 300, dueDay: 5, category: "Transfer", isTransfer: true,
                                fromAccountId: "chk", toAccountId: "v")
