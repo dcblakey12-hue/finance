@@ -114,3 +114,101 @@ final class ReportTests: XCTestCase {
         XCTAssertGreaterThan(r.income, r.spending, "the demo household saves money")
     }
 }
+
+final class CardDebtTests: XCTestCase {
+    private let cal = Calendar(identifier: .gregorian)
+    private func d(_ y: Int, _ m: Int, _ day: Int) -> Date { cal.date(from: DateComponents(year: y, month: m, day: day, hour: 12))! }
+
+    func testOwedUtilizationAndThisMonth() {
+        let today = d(2026, 12, 27)
+        let cards = CardDebt.cards(
+            [.init(accountId: "v", name: "Visa", balanceToday: -600, limit: 1000, aprPercent: 24, dueDay: 5)],
+            transactions: [("v", d(2026, 12, 3), -250, false), ("v", d(2026, 12, 10), 400, false),
+                           ("v", d(2026, 12, 20), -50, true), ("v", d(2026, 11, 28), -999, false)],
+            schedules: [], today: today, calendar: cal)
+        let c = cards[0]
+        XCTAssertEqual(c.owed, 600)
+        XCTAssertEqual(c.utilization!, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(CardDebt.level(c.utilization!), .high)
+        XCTAssertEqual(c.chargedThisMonth, 250, "pending and last month's charges don't count")
+        XCTAssertEqual(c.paidThisMonth, 400)
+        XCTAssertTrue(c.needsPayment)
+    }
+
+    func testStatementBalanceFromTheClosingDay() {
+        let c = CardDebt.cards(
+            [.init(accountId: "v", name: "Visa", balanceToday: -900, limit: nil, aprPercent: nil, dueDay: nil, statementClosingDay: 15)],
+            transactions: [("v", d(2026, 12, 14), -100, false),   // on the statement
+                           ("v", d(2026, 12, 18), -300, false),   // after it closed
+                           ("v", d(2026, 12, 20), 250, false)],   // a payment after it closed
+            schedules: [], today: d(2026, 12, 27), calendar: cal)[0]
+        XCTAssertEqual(c.statementBalance!, 850, accuracy: 0.001, "900 owed now, less 300 spent since, plus 250 paid since")
+        XCTAssertEqual(cal.component(.day, from: c.statementDate!), 15)
+        XCTAssertEqual(c.statementLeftToPay!, 600, accuracy: 0.001)
+    }
+
+    func testClosingDayEarlierThisMonthOrLastMonth() {
+        XCTAssertEqual(CardDebt.lastClosing(day: 31, today: d(2026, 3, 10), calendar: cal).map { cal.component(.day, from: $0) }, 28,
+                       "February closes on its last day")
+        XCTAssertEqual(CardDebt.lastClosing(day: 5, today: d(2026, 3, 10), calendar: cal).map { cal.component(.month, from: $0) }, 3)
+    }
+
+    func testScheduledTransferIsTheNextPayment() {
+        let pay = ScheduleItem(name: "Pay Visa", amount: 300, dueDay: 5, category: "Transfer", isTransfer: true,
+                               fromAccountId: "chk", toAccountId: "v")
+        let c = CardDebt.cards([.init(accountId: "v", name: "Visa", balanceToday: -600, limit: nil, aprPercent: nil, dueDay: nil)],
+                               transactions: [], schedules: [pay], today: d(2026, 12, 27), calendar: cal)[0]
+        XCTAssertEqual(c.nextPayment?.amount, 300)
+        XCTAssertEqual(c.nextPayment.map { cal.component(.day, from: $0.date) }, 5)
+        XCTAssertFalse(c.needsPayment)
+        XCTAssertNil(c.utilization)
+    }
+
+    private func card(_ id: String, owed: Double, apr: Double?) -> CardDebt.Card {
+        CardDebt.Card(accountId: id, name: id, owed: owed, limit: nil, aprPercent: apr, dueDay: nil,
+                      chargedThisMonth: 0, paidThisMonth: 0, nextPayment: nil)
+    }
+
+    func testPlanPaysHighestRateFirst() {
+        let plan = CardDebt.plan([card("low", owed: 1000, apr: 10), card("high", owed: 1000, apr: 29.99)], monthly: 300)
+        XCTAssertTrue(plan.paysOff)
+        XCTAssertEqual(plan.cards.map(\.accountId), ["high", "low"])
+        XCTAssertLessThan(plan.cards[0].paidOffInMonths, plan.cards[1].paidOffInMonths)
+        XCTAssertEqual(plan.months, plan.cards[1].paidOffInMonths)
+        XCTAssertGreaterThan(plan.totalInterest, 0)
+        XCTAssertLessThan(plan.months, 9)
+        XCTAssertEqual(plan.cards.reduce(0) { $0 + $1.payThisMonth }, 300, accuracy: 0.01, "the whole amount is shared out")
+        XCTAssertEqual(plan.cards[1].payThisMonth, plan.cards[1].minimumThisMonth, accuracy: 0.001, "the lower rate gets only its minimum")
+        XCTAssertGreaterThan(plan.cards[0].payThisMonth, plan.cards[0].minimumThisMonth)
+    }
+
+    func testChargeCardIsPaidInFullFirst() {
+        var amex = card("amex", owed: 300, apr: nil); amex.payInFull = true
+        let plan = CardDebt.plan([card("visa", owed: 1000, apr: 25), amex], monthly: 500)
+        XCTAssertEqual(plan.cards.first?.accountId, "amex")
+        XCTAssertEqual(plan.cards[0].payThisMonth, 300, accuracy: 0.001)
+        XCTAssertEqual(plan.cards[1].payThisMonth, 200, accuracy: 0.001, "only what's left goes to the other card")
+        XCTAssertTrue(plan.missingRates.isEmpty, "a charge card needs no rate")
+        XCTAssertEqual(plan.payInFullShortfall, 0)
+        XCTAssertEqual(CardDebt.plan([amex], monthly: 100).payInFullShortfall, 200)
+    }
+
+    func testPlanThatCantKeepUpWithInterest() {
+        let plan = CardDebt.plan([card("v", owed: 10000, apr: 30)], monthly: 100)
+        XCTAssertFalse(plan.paysOff)
+    }
+
+    func testMissingRateIsFlagged() {
+        let plan = CardDebt.plan([card("v", owed: 500, apr: nil)], monthly: 100)
+        XCTAssertEqual(plan.missingRates, ["v"])
+        XCTAssertEqual(plan.months, 5)
+        XCTAssertEqual(plan.totalInterest, 0)
+    }
+
+    func testHistoryIsPositiveOwed() {
+        let h = CardDebt.history(totalBalanceToday: -600, transactions: [(d(2026, 12, 10), -100)], months: 2,
+                                 today: d(2026, 12, 27), calendar: cal)
+        XCTAssertEqual(h.last?.balance, 600)
+        XCTAssertEqual(h[h.count - 2].balance, 500, "before the December charge you owed 100 less")
+    }
+}

@@ -54,6 +54,22 @@ final class Account {
     /// When the latest Plaid sync attempt for this account failed, and why. Cleared by the next good sync.
     var plaidSyncFailedAt: Date? = nil
     var plaidSyncError: String? = nil
+    /// Cards: the credit limit. Set from the bank on each Plaid sync, or typed in.
+    var creditLimit: Double? = nil
+    /// Cards and loans: the yearly interest rate in percent (e.g. 24.99), typed in from a statement.
+    var aprPercent: Double? = nil
+    /// Cards: the day of the month the payment is due, typed in.
+    var paymentDueDay: Int? = nil
+    /// Cards: the day of the month the statement closes, typed in. Used to work out the statement balance.
+    var statementClosingDay: Int? = nil
+    /// Cards: the balance must be paid in full each month (a charge card such as an Amex Green).
+    /// Nil = guess: an American Express card with no interest rate entered.
+    var payInFullOverride: Bool? = nil
+    var paysInFull: Bool {
+        if let payInFullOverride { return payInFullOverride }
+        let label = (bankName + " " + name).lowercased()
+        return type == .creditCard && aprPercent == nil && (label.contains("amex") || label.contains("american express"))
+    }
 
     init(id: UUID = UUID(), name: String, type: AccountType, accountId: String, bankName: String, balance: Double = 0,
          cashFlowOverride: Bool? = nil) {
@@ -148,6 +164,16 @@ struct PlaidProblem: Equatable {
     var message: String
     var fix: Fix
 
+    /// The app's own code for an account the bank has stopped sending (often a replaced card).
+    static let accountNotReported = "ACCOUNT_NOT_REPORTED"
+
+    /// An account that simply hasn't been updated for days, with no error to explain it.
+    static var stale: PlaidProblem {
+        var p = PlaidProblem(error: "(\(accountNotReported))")
+        p.message = "This account hasn't updated in a while. If its card was replaced, choose Reconnect… and tick the new card: it carries on in this account."
+        return p
+    }
+
     init(error: String?) {
         let code = Self.code(in: error)
         self.code = code
@@ -156,6 +182,9 @@ struct PlaidProblem: Equatable {
              "INVALID_CREDENTIALS", "INVALID_MFA", "INVALID_UPDATED_USERNAME", "ITEM_LOCKED",
              "USER_SETUP_REQUIRED", "USER_INPUT_TIMEOUT", "MFA_NOT_SUPPORTED":
             message = "Your bank needs you to sign in again before Plaid can download anything."
+            fix = .reconnect
+        case Self.accountNotReported:
+            message = "The bank stopped sending this account. If the card was replaced, choose Reconnect… and tick the new card: it carries on in this account. If the new card already came in as its own account, pick this account for it in Settings → Bank connections."
             fix = .reconnect
         case "ACCESS_NOT_GRANTED", "NO_ACCOUNTS", "USER_PERMISSION_REVOKED", "NO_AUTH_ACCOUNTS":
             message = "The bank stopped sharing these accounts with Plaid. Reconnect and allow access to them again."

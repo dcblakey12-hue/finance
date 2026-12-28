@@ -37,6 +37,8 @@ struct PlaidSyncReport: Codable, Equatable, Identifiable {
     /// Already here, so nothing was done.
     var alreadyHad: Int = 0
     var error: String? = nil
+    /// Accounts that changed at the bank, e.g. a replaced card now feeding your existing account.
+    var accountChanges: [String]? = nil
 
     var isEmpty: Bool {
         added.isEmpty && matchedToYours.isEmpty && matchedToFiles.isEmpty && pendingPosted.isEmpty && pending.isEmpty
@@ -53,7 +55,8 @@ struct PlaidSyncReport: Codable, Equatable, Identifiable {
         if p > 0 { parts.append("\(p) pending") }
         if !updated.isEmpty { parts.append("\(updated.count) updated") }
         if !removed.isEmpty { parts.append("\(removed.count) removed") }
-        return "\(institution): " + parts.joined(separator: ", ") + "."
+        let changes = (accountChanges ?? []).joined(separator: " ")
+        return "\(institution): " + parts.joined(separator: ", ") + "." + (changes.isEmpty ? "" : " " + changes)
     }
 
     // Storage: the latest report per bank, in this Mac's settings.
@@ -75,10 +78,13 @@ extension PlaidSync {
     /// Apply one sync's added / modified / removed transactions to the store and note what happened.
     /// - map: Plaid account id → app accountId.
     /// - creditAccounts: Plaid account ids that are credit cards.
+    /// - replacedTargets: app accounts now fed by a replacement card, whose first download can repeat
+    ///   transactions the old card already brought down.
     @MainActor
     static func apply(added: [PlaidTransactionDTO], modified: [PlaidTransactionDTO], removed: [String],
                       map: [String: String], accountNames: [String: String], institution: String,
-                      creditAccounts: Set<String> = [], report: inout PlaidSyncReport, in context: ModelContext,
+                      creditAccounts: Set<String> = [], replacedTargets: Set<String> = [],
+                      report: inout PlaidSyncReport, in context: ModelContext,
                       calendar: Calendar = .current) {
         let prefix = PlaidMapping.prefix
         let all = (try? context.fetch(FetchDescriptor<TransactionRecord>())) ?? []
@@ -168,7 +174,7 @@ extension PlaidSync {
             let incoming = fresh.compactMap { PlaidMapping.convert($0, accountId: target, calendar: calendar) }
             guard !incoming.isEmpty else { continue }
             let existing = all.filter { $0.accountId == target && !$0.fitid.isEmpty && !$0.isPending }
-            let split = PlaidMapping.splitKnown(incoming, existing: existing, calendar: calendar)
+            let split = PlaidMapping.splitKnown(incoming, existing: existing, includeSynced: replacedTargets.contains(target), calendar: calendar)
             for (rec, fitid) in split.adopt {
                 rec.fitid = fitid
                 report.matchedToFiles.append(line(rec))

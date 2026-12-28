@@ -26,6 +26,9 @@ struct PlaidSyncReportView: View {
     @ViewBuilder private func report(_ r: PlaidSyncReport) -> some View {
         Section {
             if let e = r.error { Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+            ForEach(r.accountChanges ?? [], id: \.self) { c in
+                Label(c, systemImage: "creditcard.and.123").foregroundStyle(.orange)
+            }
             if r.isEmpty && r.error == nil { Text("Nothing new.").foregroundStyle(.secondary) }
             group("Matched to entries you typed in — now reconciled", r.matchedToYours, "checkmark.circle.fill", .green)
             group("Pending at the bank, same as an entry you typed in — stays outstanding until it posts", r.pendingMatchedToYours, "clock", .blue)
