@@ -521,15 +521,18 @@ struct CreditCardsPanel: View {
                 Text(c.name).lineLimit(1)
                 if let apr = c.aprPercent { Text("\(apr.formatted(.number.precision(.fractionLength(0...2))))%").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                Text(money(c.owed)).monospacedDigit().foregroundStyle(c.owed > 0 ? .red : .green)
+                amount("Balance", c.owed, color: c.owed > 0 ? .red : .green)
+                amount("Statement", c.statementBalance, color: .primary)
+                amount("Due", c.statementLeftToPay, color: (c.statementLeftToPay ?? 0) > 0.005 ? .orange : .green)
                 Button { editing = accounts.first { $0.accountId == c.accountId } } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Interest rate, credit limit and due day")
             }
-            if let s = c.statementBalance, let d = c.statementDate {
-                let left = c.statementLeftToPay ?? 0
-                Text("Statement \(money(s)) (closed \(d.formatted(.dateTime.month(.abbreviated).day())))"
-                     + (left > 0.005 ? " • \(money(left)) left to pay" : " • paid"))
-                    .font(.caption2).foregroundStyle(left > 0.005 ? .orange : .green)
+            if let d = c.statementDate {
+                Text("Statement closed \(d.formatted(.dateTime.month(.abbreviated).day()))"
+                     + (c.paidSinceStatement > 0.005 ? " • \(money(c.paidSinceStatement)) paid since" : ""))
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else {
+                Text("Add the statement closing day with the pencil to see the statement balance").font(.caption2).foregroundStyle(.secondary)
             }
             if let u = c.utilization, let l = c.limit {
                 ProgressView(value: min(u, 1)).tint(color(u))
@@ -545,6 +548,15 @@ struct CreditCardsPanel: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { onOpenAccount(c.accountId) }
+    }
+
+    /// A small labelled amount column in a card row ("—" when unknown).
+    private func amount(_ label: String, _ v: Double?, color: Color) -> some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(v.map(money) ?? "—").monospacedDigit().foregroundStyle(v == nil ? .secondary : color)
+        }
+        .frame(minWidth: 82, alignment: .trailing)
     }
 
     private func ordinalSuffix(_ d: Int) -> String {
